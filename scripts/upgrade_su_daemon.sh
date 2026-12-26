@@ -45,55 +45,83 @@ PIDF="${SOCK%/*}/ionx.pid"
 OPID=""
 [ -f "$PIDF" ] && OPID=$(cat "$PIDF" 2>/dev/null)
 
-if [ -z "$TARGET" ] && [ -n "$OPID" ] && [ -e "/proc/$OPID/exe" ]; then
-  TARGET=$(readlink "/proc/$OPID/exe" 2>/dev/null || true)
-  TARGET=${TARGET%" (deleted)"}
+# Locate the running daemon PID if pidfile is missing or stale. Never match
+# unrelated processes: compare the running executable's resolved path.
+resolve_exe() {
+  _e=$(readlink "/proc/$1/exe" 2>/dev/null || true)
+  echo "${_e%" (deleted)"}"
+}
+
+if [ -z "$TARGET" ] && [ -n "$OPID" ] && [ -d "/proc/$OPID" ]; then
+  TARGET=$(resolve_exe "$OPID")
 fi
 
-# Fallback: if no pidfile (legacy daemon) or stale pidfile, locate a root daemon
-# process whose executable matches $TARGET (or if TARGET unset, listen on socket).
-if [ -z "$TARGET" ] || { [ -n "$OPID" ] && [ ! -d "/proc/$OPID" ]; }; then
+if [ -z "$OPID" ] || [ ! -d "/proc/$OPID" ]; then
+  OPID=""
   for d in /proc/[0-9]*; do
     p=${d#/proc/}
     [ "$p" != "$$" ] || continue
     u=$(awk '/^Uid:/ {print $2}' "$p/status" 2>/dev/null || true)
     [ "$u" = "0" ] || continue
-    ex=$(readlink "$p/exe" 2>/dev/null || true)
-    ex=${ex%" (deleted)"}
-    if [ -z "$TARGET" ]; then
-      [ -n "$ex" ] || continue
-      case "$ex" in *ionx*) TARGET="$ex" ;; *) continue ;; esac
-    fi
-    if [ "$ex" = "$TARGET" ]; then
-      OPID="$p"
-      break
+    ex=$(resolve_exe "$p")
+    if [ -n "$TARGET" ]; then
+      if [ "$ex" = "$TARGET" ]; then OPID="$p"; break; fi
+    else
+      case "$ex" in
+        *ionx*) TARGET="$ex"; OPID="$p"; break ;;
+      esac
     fi
   done
 fi
+
 if [ -z "$TARGET" ]; then
   echo "UPGRADE_FAIL cannot determine target binary; pass --target PATH" >&2
   exit 1
 fi
 
-# Atomically replace binary (old running inode stays valid until restart).
-TMP="$TARGET.new.$$"
+# Stage new binary into a temporary file FIRST; do not touch $TARGET yet.
+TMP="${TARGET}.upgrade.$$"
+rm -f "$TMP"
 cp "$NEW" "$TMP" || { echo "UPGRADE_FAIL cp" >&2; exit 1; }
-chmod 755 "$TMP" || { echo "UPGRADE_FAIL chmod" >&2; exit 1; }
-mv -f "$TMP" "$TARGET" || { echo "UPGRADE_FAIL mv" >&2; exit 1; }
+chmod 755 "$TMP" || { rm -f "$TMP"; echo "UPGRADE_FAIL chmod" >&2; exit 1; }
 
-# Ask old daemon to stop gracefully via socket 'Q' (fallback to SIGTERM on pidfile pid).
-"$TARGET" --socket "$SOCK" --stop >/dev/null 2>&1 || true
-if [ -n "$OPID" ]; then
+# Ask old daemon to stop gracefully via socket 'Q' (new daemons only), then
+# send SIGTERM to its verified pid (works for legacy daemons too).
+if [ -S "$SOCK" ]; then
+  "$TMP" --socket "$SOCK" --stop >/dev/null 2>&1 || true
+fi
+if [ -n "$OPID" ] && [ -d "/proc/$OPID" ]; then
   kill -0 "$OPID" 2>/dev/null && kill "$OPID" 2>/dev/null || true
 fi
+
+# Wait until the old daemon process has exited (max ~5s). If it refuses to die,
+# abort WITHOUT replacing the old binary or disrupting the running daemon.
 i=0
-while [ $i -lt 30 ]; do
-  [ -S "$SOCK" ] || break
+while [ $i -lt 50 ]; do
+  if [ -z "$OPID" ] || [ ! -d "/proc/$OPID" ]; then
+    break
+  fi
   i=$((i + 1))
   sleep 0.1
 done
+if [ -n "$OPID" ] && [ -d "/proc/$OPID" ]; then
+  # Escalate to SIGKILL for our own verified old daemon pid, then wait briefly.
+  kill -9 "$OPID" 2>/dev/null || true
+  i=0
+  while [ $i -lt 20 ] && [ -d "/proc/$OPID" ]; do
+    i=$((i + 1))
+    sleep 0.1
+  done
+fi
+if [ -n "$OPID" ] && [ -d "/proc/$OPID" ]; then
+  rm -f "$TMP"
+  echo "UPGRADE_FAIL old daemon pid $OPID did not exit; left running and untouched" >&2
+  exit 1
+fi
 
-# Start the new daemon with the same socket path.
+# Old daemon is gone: atomically install new binary and start it on the same socket.
+mv -f "$TMP" "$TARGET" || { rm -f "$TMP"; echo "UPGRADE_FAIL mv" >&2; exit 1; }
+
 "$TARGET" --socket "$SOCK" --daemonize || { echo "UPGRADE_FAIL start" >&2; exit 1; }
 
 i=0
