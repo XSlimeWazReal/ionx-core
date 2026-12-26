@@ -61,7 +61,7 @@ if [ -z "$OPID" ] || [ ! -d "/proc/$OPID" ]; then
   for d in /proc/[0-9]*; do
     p=${d#/proc/}
     [ "$p" != "$$" ] || continue
-    u=$(awk '/^Uid:/ {print $2}' "$p/status" 2>/dev/null || true)
+    u=$(awk '/^Uid:/ {print $2}' "/proc/$p/status" 2>/dev/null || true)
     [ "$u" = "0" ] || continue
     ex=$(resolve_exe "$p")
     if [ -n "$TARGET" ]; then
