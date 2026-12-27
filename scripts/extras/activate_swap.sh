@@ -3,9 +3,10 @@
 # Copyright (C) 2026 yoyicue
 # Modifications Copyright (C) 2026 ionx-core contributors
 #
-# Termux-side watcher for the runtime-root ionx daemon. Intended to be a
-# tmux service: it waits until the exploit root exists, runs the root-side
-# setup_swap.sh, then stays alive and rechecks the swap state.
+# Termux-side watcher for the runtime-root ionx daemon. By default it stays
+# alive (intended as a tmux service) and rechecks swap state every 30s,
+# re-applying setup_swap.sh if root or swap drops.
+# Pass --once to activate once and exit as soon as swap is active.
 set -u
 set -o pipefail
 
@@ -20,6 +21,14 @@ if [ -z "${IONX:-}" ]; then
   elif command -v ionx >/dev/null 2>&1; then IONX="$(command -v ionx)"
   else IONX="/data/local/tmp/.ionx"; fi
 fi
+ONCE=0
+for arg in "$@"; do
+  case "$arg" in
+    --once|-1) ONCE=1 ;;
+    -h|--help) echo "Usage: $0 [--once]   (default: stay resident and recheck every 30s)"; exit 0 ;;
+  esac
+done
+
 LOG="$HOME/swap-activate.log"
 LOCK="$HOME/.swap-activate.lock"
 
@@ -58,6 +67,9 @@ while true; do
       fi
       active=1
       failing=0
+      if [ "$ONCE" = 1 ]; then
+        exit 0
+      fi
     else
       rc=${PIPESTATUS[0]}
       if [ "$active" = 1 ] || [ "$failing" = 0 ]; then
@@ -65,8 +77,15 @@ while true; do
         failing=1
       fi
       active=0
+      if [ "$ONCE" = 1 ]; then
+        exit "$rc"
+      fi
     fi
   else
+    if [ "$ONCE" = 1 ]; then
+      log "root daemon unavailable"
+      exit 1
+    fi
     if [ "$active" = 1 ]; then
       log "root daemon unavailable; will retry"
       active=0
