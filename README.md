@@ -38,7 +38,7 @@ scripts/setup_termux_sudo.sh     配置 termux-sudo（~/.config/sudo/sudo.config
 scripts/setup_termux_su.sh       【可选显式执行】把 $PREFIX/bin/su 链接到 ionx-su（保留 .termux-backup 备份）
 scripts/upgrade_su_daemon.sh     热升级 daemon（原子替换二进制 + 按 pidfile/socket 重启，不重跑漏洞）
 scripts/extras/setup_swap.sh     附加功能：以 root 配置传统 swapfile（幂等、支持 flock 锁）
-scripts/extras/activate_swap.sh  附加功能：Termux 端 watcher，等待 ionx root daemon 出现后自动激活并巡检 swap
+scripts/extras/activate_swap.sh  附加功能：Termux 端 watcher，等待 ionx root daemon 出现后自动激活并巡检 swap（默认常驻每 30s 巡检；加 `--once` 单次激活后自动退出）
 licenses/                        Apache-2.0 与 GPL-3.0-or-later 许可证全文
 ```
 
